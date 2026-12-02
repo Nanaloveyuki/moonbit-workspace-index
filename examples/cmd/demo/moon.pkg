@@ -7,6 +7,10 @@ import {
   "moonbitlang/core/env",
 }
 
+import {
+  "moonbitlang/core/json",
+} for "wbtest"
+
 supported_targets = "-all+native"
 
 pkgtype(kind: "executable")
