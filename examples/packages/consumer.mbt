@@ -9,9 +9,10 @@ priv struct Inventory {
 ///|
 /// Apply committed batches and save the package inventory with its cursor.
 /// Return only the package directories whose file lists changed.
-pub async fn sync(reader : @index.Reader, client_dir : String) -> Array[String] {
+pub async fn sync(state_dir : String, client_dir : String) -> Array[String] {
   let lock = @support.lock_client(client_dir)
   defer lock.close()
+  let reader = @index.open_reader(state_dir)
   let checkpoint = "\{client_dir}/inventory.json"
   let prior : Inventory? = match @support.read_optional(checkpoint) {
     Some(text) => Some(@json.from_json(@json.parse(text)))

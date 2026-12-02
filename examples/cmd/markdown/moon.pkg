@@ -1,5 +1,4 @@
 import {
-  "Nanaloveyuki/moonbit-workspace-index" @index,
   "Nanaloveyuki/moonbit-workspace-index/examples/markdown" @pages,
   "moonbitlang/core/env",
 }

@@ -10,9 +10,8 @@ async test "example consumers recover after pruning and retry failed Markdown wo
     seed(root)
     let index = @index.Index::open(root, state_dir=state, retain_batches=0)
     defer index.close()
-    let reader = @index.open_reader(state)
-    assert_eq(@packages.sync(reader, inventory), ["app", "aux"])
-    assert_eq(@markdown.sync(reader, root, site).length(), 2)
+    assert_eq(@packages.sync(state, inventory), ["app", "aux"])
+    assert_eq(@markdown.sync(state, root, site).length(), 2)
     let cursor_path = "\{site}/cursor"
     let previous = @fs.read_text(cursor_path)
 
@@ -23,11 +22,11 @@ async test "example consumers recover after pruning and retry failed Markdown wo
     @fs.write_text(reference_path, "# Updated API\n")
     ignore(index.reconcile())
     let current = @index.open_reader(state)
-    assert_eq(@packages.sync(current, inventory), ["aux"])
+    assert_eq(@packages.sync(state, inventory), ["aux"])
 
     @fs.remove(reference_path)
     let failed = try {
-      ignore(@markdown.sync(current, root, site))
+      ignore(@markdown.sync(state, root, site))
       false
     } catch {
       _ => true
@@ -36,8 +35,36 @@ async test "example consumers recover after pruning and retry failed Markdown wo
     assert_eq(@fs.read_text(cursor_path), previous)
 
     @fs.write_text(reference_path, "# Updated API\n")
-    assert_eq(@markdown.sync(current, root, site), ["docs/reference/api.md"])
+    assert_eq(@markdown.sync(state, root, site), ["docs/reference/api.md"])
     assert_false(@fs.exists("\{site}/pages/d-docs/d-guide/p-start.md.html"))
     assert_eq(@fs.read_text(cursor_path), current.snapshot().cursor.encode())
+  }
+}
+
+///|
+async test "example consumers acquire their checkpoint lock before reading the index" {
+  let directory = @fs.tmpdir(prefix="workspace-index-locked-consumer-")
+  defer @fs.remove(directory, recursive=true)
+  let lock = @fs.open(
+    "\{directory}/consumer.lock",
+    mode=ReadWrite,
+    create_mode=CreateNew,
+  )
+  defer lock.close()
+  assert_true(lock.try_lock(Exclusive))
+  let missing_state = "\{directory}/absent-index"
+  let syncs : Array[async () -> Array[String]] = [
+    () => @packages.sync(missing_state, directory),
+    () => @markdown.sync(missing_state, directory, directory),
+  ]
+  for sync in syncs {
+    let busy = try {
+      ignore(sync())
+      false
+    } catch {
+      Failure(message) => message.has_prefix("another example consumer")
+      _ => false
+    }
+    assert_true(busy)
   }
 }

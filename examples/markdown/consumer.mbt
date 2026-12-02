@@ -1,12 +1,13 @@
 ///|
 /// Rebuild only affected Markdown pages and return their source paths.
 pub async fn sync(
-  reader : @index.Reader,
+  state_dir : String,
   root : String,
   client_dir : String,
 ) -> Array[String] {
   let lock = @support.lock_client(client_dir)
   defer lock.close()
+  let reader = @index.open_reader(state_dir)
   let cursor_file = "\{client_dir}/cursor"
   let snapshot = reader.snapshot()
   let sources = @set.from_iter(

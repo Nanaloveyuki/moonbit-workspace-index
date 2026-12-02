@@ -48,16 +48,14 @@ async fn run_demo(directory : String) -> Unit {
   seed(root)
   let index = @index.Index::open(root, state_dir=state)
   defer index.close()
-  let reader = @index.open_reader(state)
-  assert_eq(@packages.sync(reader, inventory), ["app", "aux"])
-  assert_eq(@markdown.sync(reader, root, site), [
+  assert_eq(@packages.sync(state, inventory), ["app", "aux"])
+  assert_eq(@markdown.sync(state, root, site), [
     "docs/guide/start.md", "docs/reference/api.md",
   ])
 
   @fs.write_text("\{root}/docs/guide/start.md", "# Updated guide\nUse A & B.\n")
   let docs_update = @async.with_timeout(5000, () => index.poll())
-  let docs_reader = @index.open_reader(state)
-  let rebuilt = @markdown.sync(docs_reader, root, site)
+  let rebuilt = @markdown.sync(state, root, site)
   assert_eq(rebuilt, ["docs/guide/start.md"])
   assert_false(docs_update.scanned_directories.contains("docs/reference"))
   let guide = @fs.read_text("\{site}/pages/d-docs/d-guide/p-start.md.html")
@@ -71,12 +69,11 @@ async fn run_demo(directory : String) -> Unit {
     "pub fn feature() -> Bool { true }\n",
   )
   let package_update = @async.with_timeout(5000, () => index.poll())
-  let package_reader = @index.open_reader(state)
-  let packages = @packages.sync(package_reader, inventory)
+  let packages = @packages.sync(state, inventory)
   assert_eq(packages, ["app"])
   assert_false(package_update.scanned_directories.contains("aux"))
-  assert_eq(@markdown.sync(package_reader, root, site), [])
-  assert_eq(@packages.sync(package_reader, inventory), [])
+  assert_eq(@markdown.sync(state, root, site), [])
+  assert_eq(@packages.sync(state, inventory), [])
   println("MoonBit file creation \{describe_scan(package_update)}")
   println("MoonBit file creation updated \{packages.join(", ")}")
 }

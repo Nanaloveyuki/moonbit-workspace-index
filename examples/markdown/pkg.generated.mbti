@@ -1,12 +1,8 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "Nanaloveyuki/moonbit-workspace-index/examples/markdown"
 
-import {
-  "Nanaloveyuki/moonbit-workspace-index",
-}
-
 // Values
-pub async fn sync(@moonbit-workspace-index.Reader, String, String) -> Array[String]
+pub async fn sync(String, String, String) -> Array[String]
 
 // Errors
 
