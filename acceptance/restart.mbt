@@ -5,6 +5,8 @@ async fn wait_to_be_killed(
   ready : String,
 ) -> Unit {
   let writer = @index.Index::open(root, state_dir=state)
+  // Leave a partial pending file to model termination halfway through a write.
+  @fs.write_text("\{state}/index.pending", "{\"schema\":1,")
   @fs.write_text("\{ready}.tmp", writer.snapshot().cursor.encode())
   @fs.rename("\{ready}.tmp", ready)
   // Leave the watcher and writer open until the parent terminates this process.
@@ -55,6 +57,7 @@ async fn verify_restart(
     )
     let old_cursor = wait_for_child(child, ready)
     assert_eq(old_cursor, last.cursor)
+    assert_eq(@index.open_reader(state).snapshot(), last)
 
     // The child never polls. Its buffered notifications are lost at termination.
     @fs.write_text("\{root}/docs/deep/离线.md", "offline")
@@ -64,17 +67,21 @@ async fn verify_restart(
     child.cancel()
     let code = @async.with_timeout(10000, () => child.wait())
     assert_eq(code, if @async.platform is Windows { 1 } else { -9 })
+    assert_true(@fs.exists("\{state}/index.pending"))
     let disk_before_restart = @index.open_reader(state)
     assert_eq(disk_before_restart.snapshot(), last)
 
     let wanted = read_tree(root)
     let reopened = @index.Index::open(root, state_dir=state)
     defer reopened.close()
+    assert_false(@fs.exists("\{state}/index.pending"))
     let recovered = reopened.snapshot()
     assert_eq(observe_files(recovered.files), wanted)
     assert_replays(last, recovered, reopened.changes_since(old_cursor))
     reopened.close()
-    println("Verified process termination and replay of offline changes")
+    println(
+      "Verified process termination, partial writes and replay of offline changes",
+    )
 
     let compacted = @index.Index::open(root, state_dir=state, retain_batches=1)
     defer compacted.close()
