@@ -11,18 +11,18 @@ async test "package inventory replays source membership and reassigns on manifes
   @fs.write_text("\{root}/app/sub/keep.mbt", "pub fn keep() -> Int { 1 }\n")
   let index = @index.Index::open(root, state_dir=state)
   defer index.close()
-  assert_eq(@packages.sync(state, output), ["app", "aux"])
+  assert_eq(@packages.sync(state, output), ["app", "shared"])
 
-  @fs.rename("\{root}/app/main.mbt", "\{root}/aux/copy.mbt")
+  @fs.rename("\{root}/app/main.mbt", "\{root}/shared/copy.mbt")
   ignore(index.reconcile())
-  assert_eq(@packages.sync(state, output), ["app", "aux"])
+  assert_eq(@packages.sync(state, output), ["app", "shared"])
   let after_move = @json.parse(@fs.read_text(checkpoint))
   assert_true(
     after_move
     is {
       "packages": {
         "app": ["app/sub/keep.mbt"],
-        "aux": ["aux/copy.mbt", "aux/util.mbt"],
+        "shared": ["shared/copy.mbt", "shared/util.mbt"],
         ..
       },
       ..
@@ -43,7 +43,7 @@ async test "package inventory replays source membership and reassigns on manifes
     is {
       "app": [],
       "app/sub": ["app/sub/keep.mbt"],
-      "aux": ["aux/copy.mbt", "aux/util.mbt"],
+      "shared": ["shared/copy.mbt", "shared/util.mbt"],
       ..
     },
   )

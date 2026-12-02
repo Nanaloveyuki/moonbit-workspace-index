@@ -10,7 +10,7 @@ async test "example consumers recover after pruning and retry failed Markdown wo
     seed(root)
     let index = @index.Index::open(root, state_dir=state, retain_batches=0)
     defer index.close()
-    assert_eq(@packages.sync(state, inventory), ["app", "aux"])
+    assert_eq(@packages.sync(state, inventory), ["app", "shared"])
     assert_eq(@markdown.sync(state, root, site).length(), 2)
     let cursor_path = "\{site}/cursor"
     let previous = @fs.read_text(cursor_path)
@@ -18,11 +18,11 @@ async test "example consumers recover after pruning and retry failed Markdown wo
     let guide_path = "\{root}/docs/guide/start.md"
     let reference_path = "\{root}/docs/reference/api.md"
     @fs.remove(guide_path)
-    @fs.remove("\{root}/aux/moon.pkg.json")
+    @fs.remove("\{root}/shared/moon.pkg.json")
     @fs.write_text(reference_path, "# Updated API\n")
     ignore(index.reconcile())
     let current = @index.open_reader(state)
-    assert_eq(@packages.sync(state, inventory), ["aux"])
+    assert_eq(@packages.sync(state, inventory), ["shared"])
 
     @fs.remove(reference_path)
     let failed = try {

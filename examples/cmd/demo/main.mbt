@@ -19,17 +19,17 @@ async fn main {
 
 ///|
 async fn seed(root : String) -> Unit {
-  for dir in ["app", "aux", "docs/guide", "docs/reference"] {
+  for dir in ["app", "shared", "docs/guide", "docs/reference"] {
     @fs.mkdir("\{root}/\{dir}", recursive=true, allow_existing=true)
   }
   let files = [
-    ("moon.work", "members = [\"./app\", \"./aux\"]\n"),
+    ("moon.work", "members = [\"./app\", \"./shared\"]\n"),
     ("app/moon.mod", "name = \"demo/app\"\n"),
     ("app/moon.pkg", ""),
     ("app/main.mbt", "pub fn answer() -> Int { 42 }\n"),
-    ("aux/moon.mod", "name = \"demo/aux\"\n"),
-    ("aux/moon.pkg.json", "{}\n"),
-    ("aux/util.mbt", "pub fn identity(x : Int) -> Int { x }\n"),
+    ("shared/moon.mod", "name = \"demo/shared\"\n"),
+    ("shared/moon.pkg.json", "{}\n"),
+    ("shared/util.mbt", "pub fn identity(x : Int) -> Int { x }\n"),
     ("docs/guide/start.md", "# Start\nA short guide.\n"),
     ("docs/reference/api.md", "# API\nThe reference.\n"),
   ]
@@ -48,7 +48,7 @@ async fn run_demo(directory : String) -> Unit {
   seed(root)
   let index = @index.Index::open(root, state_dir=state)
   defer index.close()
-  assert_eq(@packages.sync(state, inventory), ["app", "aux"])
+  assert_eq(@packages.sync(state, inventory), ["app", "shared"])
   assert_eq(@markdown.sync(state, root, site), [
     "docs/guide/start.md", "docs/reference/api.md",
   ])
@@ -71,7 +71,7 @@ async fn run_demo(directory : String) -> Unit {
   let package_update = @async.with_timeout(5000, () => index.poll())
   let packages = @packages.sync(state, inventory)
   assert_eq(packages, ["app"])
-  assert_false(package_update.scanned_directories.contains("aux"))
+  assert_false(package_update.scanned_directories.contains("shared"))
   assert_eq(@markdown.sync(state, root, site), [])
   assert_eq(@packages.sync(state, inventory), [])
   println("MoonBit file creation \{describe_scan(package_update)}")
