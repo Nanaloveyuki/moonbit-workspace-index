@@ -162,11 +162,11 @@ pub fn Index::close(self : Index) -> Unit {
     return
   }
   self.closed = true
-  self.drop_watcher()
   if self.idle_timer is Some(timer) {
     timer.cancel(err=IndexError::Closed)
   }
   if !self.busy {
+    self.drop_watcher()
     self.lock.close()
   }
 }
@@ -182,6 +182,7 @@ fn Index::begin_update(self : Index) -> Unit raise IndexError {
 fn Index::end_update(self : Index) -> Unit {
   self.busy = false
   if self.closed {
+    self.drop_watcher()
     self.lock.close()
   }
 }
@@ -207,10 +208,28 @@ async fn Index::reset_watcher(self : Index) -> Unit {
 ///|
 async fn Index::wait_events(
   self : Index,
-  watcher : @fs.Watcher,
   timeout : Int32,
 ) -> Array[@fs.FsEvent]? {
-  @async.with_timeout_opt(timeout, () => watcher.wait()) catch {
+  guard !self.closed else { raise IndexError::Closed }
+  let timer = @async.Timer(timeout)
+  self.idle_timer = Some(timer)
+  defer {
+    self.idle_timer = None
+  }
+  let mut events = None
+  try {
+    if self.watcher is Some(watcher) {
+      @async.with_task_group(group => {
+        group.spawn_bg(no_wait=true, () => {
+          timer.wait()
+          group.return_immediately()
+        })
+        events = Some(watcher.wait())
+      })
+    } else {
+      timer.wait()
+    }
+  } catch {
     error => {
       if @async.is_being_cancelled() {
         raise error
@@ -220,9 +239,10 @@ async fn Index::wait_events(
       }
       self.drop_watcher()
       self.needs_full_scan = true
-      None
+      return None
     }
   }
+  events
 }
 
 ///|
@@ -290,8 +310,8 @@ async fn Index::recheck_and_commit(
   let rename_hints = []
   // Bound the startup drain so ongoing writes cannot prevent the first commit.
   for _ in 0..<4 {
-    guard self.watcher is Some(watcher) else { break }
-    let events = self.wait_events(watcher, 150)
+    guard self.watcher is Some(_) else { break }
+    let events = self.wait_events(150)
     if events is None && self.watcher is Some(_) {
       break
     }
@@ -332,16 +352,7 @@ pub async fn Index::poll(self : Index) -> Update {
     return self.reconcile_locked()
   }
   let timeout = Int64::min(remaining, self.reconcile_interval_ms.to_int64()).to_int()
-  guard self.watcher is Some(watcher) else {
-    let timer = @async.Timer(timeout)
-    self.idle_timer = Some(timer)
-    defer {
-      self.idle_timer = None
-    }
-    timer.wait()
-    return self.reconcile_locked()
-  }
-  guard self.wait_events(watcher, timeout) is Some(events) else {
+  guard self.wait_events(timeout) is Some(events) else {
     return self.reconcile_locked()
   }
   // Once a watcher batch has been consumed, any failed scan or write needs a full retry.

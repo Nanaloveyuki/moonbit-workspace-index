@@ -120,6 +120,35 @@ async test "one writer may publish while point-in-time readers keep their view" 
 }
 
 ///|
+async test "closing a writer wakes an idle poll and releases the lock" {
+  let (base, root, state_dir) = index_fixture()
+  defer @fs.remove(base, recursive=true)
+  let writer = Index::open(root, state_dir~, reconcile_interval_ms=60000)
+  defer writer.close()
+  @async.with_timeout(3000, () => {
+    @async.with_task_group(group => {
+      let waiting = group.spawn(() => {
+        try {
+          ignore(writer.poll())
+          false
+        } catch {
+          IndexError::Closed => true
+          error => raise error
+        }
+      })
+      @async.pause()
+      assert_true(writer.busy)
+      @async.sleep(25)
+      writer.close()
+      assert_true(waiting.wait())
+    })
+  })
+  let reopened = Index::open(root, state_dir~)
+  defer reopened.close()
+  assert_eq(reopened.snapshot(), writer.snapshot())
+}
+
+///|
 async test "watcher rechecks a file changed during a full sweep before publication" {
   let (base, root, state_dir) = index_fixture()
   defer @fs.remove(base, recursive=true)
