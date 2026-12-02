@@ -48,6 +48,35 @@ fn check_state_location(root : String, state_dir : String) -> Unit raise {
 }
 
 ///|
+async fn prepare_state_location(root : String, state_dir : String) -> String {
+  let requested = @path.Path(state_dir).resolve()
+  check_state_location(root, requested.to_string())
+  let missing = []
+  let existing = for path = requested {
+    let spelling = @fs.realpath(path.to_string()) catch {
+      @os_error.OsError(NotFound, ..) as error => {
+        let parent = path.dirname()
+        guard parent != path else { raise error }
+        missing.push(path.basename().to_owned())
+        continue parent
+      }
+      error => raise error
+    }
+    break @path.Path(spelling)
+  }
+  let mut resolved = existing
+  for i in missing.length()>..0 {
+    resolved = resolved.join(Path(missing[i]))
+  }
+  let dir = resolved.to_string()
+  check_state_location(root, dir)
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  let canonical = @fs.realpath(dir)
+  check_state_location(root, canonical)
+  canonical
+}
+
+///|
 /// Open the writer, install a watcher, and reconcile any changes since the last commit.
 /// `rebuild=true` starts a new cursor generation after a successful reconciliation.
 pub async fn Index::open(
@@ -61,11 +90,10 @@ pub async fn Index::open(
     raise IndexError::InvalidOptions
   }
   let root = @fs.realpath(root)
-  let state_dir = @path.Path(state_dir).resolve().to_string()
-  check_state_location(root, state_dir)
-  @fs.mkdir(state_dir, recursive=true, allow_existing=true)
-  let state_dir = @fs.realpath(state_dir)
-  check_state_location(root, state_dir)
+  guard @fs.kind(root) is Directory else {
+    raise Failure("workspace root is no longer a directory: \{root}")
+  }
+  let state_dir = prepare_state_location(root, state_dir)
   let lock = @fs.open(
     storage_path(state_dir, "writer.lock"),
     mode=ReadWrite,

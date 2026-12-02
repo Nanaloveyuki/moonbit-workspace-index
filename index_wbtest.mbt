@@ -7,6 +7,33 @@ async fn index_fixture() -> (String, String, String) {
 }
 
 ///|
+async test "state location follows existing ancestors before creating new directories" {
+  let (base, root, external) = index_fixture()
+  defer @fs.remove(base, recursive=true)
+  let linked = storage_path(base, "alias")
+  @fs.symlink(target=root, linked)
+  let nested = storage_path(linked, "new/nested")
+  let rejected = try {
+    let writer = Index::open(root, state_dir=nested)
+    writer.close()
+    false
+  } catch {
+    IndexError::StateInWorkspace(_) => true
+    error => raise error
+  }
+  assert_true(rejected)
+  assert_false(@fs.exists(storage_path(root, "new")))
+
+  @fs.remove(linked)
+  @fs.mkdir(external)
+  let canonical = storage_path(external, "new/nested")
+  @fs.symlink(target=external, linked)
+  let writer = Index::open(root, state_dir=nested)
+  defer writer.close()
+  assert_eq(open_reader(canonical).snapshot(), writer.snapshot())
+}
+
+///|
 async test "failed commit is invisible; the next poll reconciles despite consumed events" {
   let (base, root, state_dir) = index_fixture()
   defer @fs.remove(base, recursive=true)
