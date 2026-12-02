@@ -8,6 +8,7 @@ priv enum ScanCommand {
   RecreateTree(Int32)
   RenameCase
   TouchIgnored(Int32)
+  DropSiblingEvents(Int32)
 }
 
 ///|
@@ -27,6 +28,7 @@ fn scan_commands() -> @qc.Generator[ScanCommand] {
     (2U, payload.map(data => RecreateTree(data))),
     (1U, @qc.pure(RenameCase)),
     (1U, payload.map(data => TouchIgnored(data))),
+    (2U, payload.map(data => DropSiblingEvents(data))),
   ])
 }
 
@@ -90,6 +92,20 @@ async fn apply_scan_command(
     TouchIgnored(data) => {
       @fs.write_text("\{root}/.git/ignored", "ignored \{data}")
       [Modify(".git/ignored")]
+    }
+    DropSiblingEvents(data) => {
+      let (add, remove) = if data % 2 == 0 {
+        ("left", "right")
+      } else {
+        ("right", "left")
+      }
+      let new_sibling = "\{root}/docs/\{add}"
+      if !@fs.exists(new_sibling) {
+        @fs.write_text(new_sibling, "new sibling")
+      }
+      @fs.remove("\{root}/docs/\{remove}", allow_missing=true)
+      @fs.write_text("\{root}/docs/页.md", "observed \{data}")
+      [Modify("docs/页.md")]
     }
   }
 }

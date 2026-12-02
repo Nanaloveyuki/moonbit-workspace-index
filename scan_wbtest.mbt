@@ -29,6 +29,32 @@ async test "targeted scanning hashes one file and preserves untouched branches" 
 }
 
 ///|
+async test "listed sibling additions and removals survive omitted notifications" {
+  let root = @fs.tmpdir(prefix="workspace-index-sibling")
+  defer @fs.remove(root, recursive=true)
+  @fs.mkdir("\{root}/docs/stale", recursive=true)
+  @fs.mkdir("\{root}/docs/keep")
+  @fs.write_text("\{root}/docs/stale/old.md", "removed")
+  @fs.write_text("\{root}/docs/keep/old.md", "unchanged")
+  @fs.write_text("\{root}/docs/reported.md", "before")
+  let initial = scan_workspace(root, {}, None)
+  @fs.remove("\{root}/docs/stale", recursive=true)
+  @fs.write_text("\{root}/docs/new.md", "unreported addition")
+  @fs.write_text("\{root}/docs/reported.md", "after")
+
+  let updated = scan_workspace(
+    root,
+    initial.files,
+    Some([Modify("docs/reported.md")]),
+  )
+  let files = updated.files.values().to_array()
+  files.sort_by((a, b) => a.path.lexical_compare(b.path))
+  assert_eq(files, scan_disk_oracle(root))
+  assert_eq(updated.scanned_directories, ["", "docs"])
+  assert_eq(updated.scanned_files, 2)
+}
+
+///|
 async test "directory moves and case changes reconcile using on disk spellings" {
   let root = @fs.tmpdir(prefix="workspace-index-move")
   defer @fs.remove(root, recursive=true)

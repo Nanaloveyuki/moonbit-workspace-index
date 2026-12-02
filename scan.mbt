@@ -12,11 +12,23 @@ priv enum ScanScope {
 }
 
 ///|
+priv enum ScanObservation {
+  Replaced
+  Partial(ObservedDirectory)
+}
+
+///|
+priv struct ObservedDirectory {
+  mut listing : Array[@fs.DirectoryEntry]?
+  children : Map[StringView, ScanObservation]
+}
+
+///|
 priv struct Scanner {
   root : String
   previous : Map[String, FileRecord]
   found : Map[String, FileRecord]
-  replaced : Map[StringView, Unit]
+  observed : ObservedDirectory?
   directories : Array[String]
   buffer : FixedArray[Byte]
   mut file_count : Int32
@@ -98,13 +110,87 @@ fn event_scope(events : Array[@fs.FsEvent]) -> ScanScope {
 }
 
 ///|
-fn covered_by(replaced : Map[StringView, Unit], path : StringView) -> Bool {
-  if replaced.contains(path) {
-    return true
+fn listed_entry(
+  entries : Array[@fs.DirectoryEntry],
+  name : StringView,
+) -> @fs.DirectoryEntry? {
+  match entries.binary_search_by(entry => entry.name[:].compare(name)) {
+    Ok(i) => Some(entries[i])
+    Err(_) => None
   }
-  match path.rev_split_once("/") {
-    Some((parent, _)) => covered_by(replaced, parent)
+}
+
+///|
+fn ObservedDirectory::empty() -> ObservedDirectory {
+  { listing: None, children: Map([]), }
+}
+
+///|
+fn ObservedDirectory::partial_child(
+  self : ObservedDirectory,
+  name : StringView,
+) -> ObservedDirectory? {
+  match self.children.get(name) {
+    Some(Replaced) => None
+    Some(Partial(child)) => Some(child)
+    None => {
+      let child = ObservedDirectory::empty()
+      self.children[name] = Partial(child)
+      Some(child)
+    }
+  }
+}
+
+///|
+fn ObservedDirectory::record(
+  self : ObservedDirectory,
+  path : StringView,
+  listing : Array[@fs.DirectoryEntry]?,
+) -> Unit {
+  match path.split_once("/") {
+    Some((name, rest)) =>
+      if self.partial_child(name) is Some(child) {
+        child.record(rest, listing)
+      }
+    None if path is "" => self.listing = listing
+    None if listing is None => self.children[path] = Replaced
+    None =>
+      if self.partial_child(path) is Some(child) {
+        child.listing = listing
+      }
+  }
+}
+
+///|
+fn ObservedDirectory::covered(
+  self : ObservedDirectory,
+  path : StringView,
+) -> Bool {
+  let (name, rest) = match path.split_once("/") {
+    Some((name, rest)) => (name, rest)
+    None => (path, "")
+  }
+  if self.listing is Some(entries) {
+    guard listed_entry(entries, name) is Some(entry) &&
+      entry.is_dir == (rest != "") else {
+      return true
+    }
+  }
+  match self.children.get(name) {
+    Some(Replaced) => true
+    Some(Partial(child)) => rest is "" || child.covered(rest)
     None => false
+  }
+}
+
+///|
+fn Scanner::record(
+  self : Scanner,
+  path : String,
+  listing? : Array[@fs.DirectoryEntry],
+) -> Unit {
+  if self.observed is Some(observed) {
+    observed.record(path[:], listing)
   }
 }
 
@@ -177,19 +263,19 @@ async fn Scanner::visit(
 ) -> Unit {
   let kind = @fs.kind(self.absolute(path), follow_symlink=false) catch {
     @os_error.OsError(NotFound | NotDirectory, ..) => {
-      self.replaced[path[:]] = ()
+      self.record(path)
       return
     }
     err => raise err
   }
   match kind {
     Directory if self.previous.contains(path) => {
-      self.replaced[path[:]] = ()
+      self.record(path)
       self.scan_directory(path, Subtree)
     }
     Directory => self.scan_directory(path, scope)
     Regular => {
-      self.replaced[path[:]] = ()
+      self.record(path)
       self.file_count += 1
       let record = self.read_file(path) catch {
         @os_error.OsError(NotFound | NotDirectory, ..) => None
@@ -199,18 +285,21 @@ async fn Scanner::visit(
         self.found[path] = record
       }
     }
-    _ => self.replaced[path[:]] = ()
+    _ => self.record(path)
   }
 }
 
 ///|
-async fn scan_directory_names(path : String) -> Array[String]? {
+async fn scan_directory_entries(path : String) -> Array[@fs.DirectoryEntry]? {
   let dir = @fs.opendir(path)
   defer dir.close()
   guard @fs.kind(path, follow_symlink=false) is Directory else { return None }
-  let names = dir.read_all()
-  names.sort()
-  Some(names)
+  let entries = []
+  while dir.next() is Some(entry) {
+    entries.push(entry)
+  }
+  entries.sort_by((left, right) => left.name.compare(right.name))
+  Some(entries)
 }
 
 ///|
@@ -234,12 +323,12 @@ async fn Scanner::resolve_event_alias(
 async fn Scanner::select_children(
   self : Scanner,
   path : String,
-  names : Array[String],
+  entries : Array[@fs.DirectoryEntry],
   targets : Map[String, ScanScope],
 ) -> Map[String, ScanScope] {
   let missing = targets.copy()
   let selected = Map([])
-  for name in names {
+  for { name, .. } in entries {
     if targets.get(name) is Some(scope) {
       selected[name] = scope
       missing.remove(name)
@@ -247,11 +336,11 @@ async fn Scanner::select_children(
   }
   for name, scope in missing {
     let child = join_relative(path, name)
-    self.replaced[child[:]] = ()
+    self.record(child)
     // An old spelling or short name can still resolve on Windows.
     if @async.platform is Windows &&
       self.resolve_event_alias(child) is Some(actual) &&
-      names.contains(actual) &&
+      listed_entry(entries, actual[:]) is Some(_) &&
       !ignored_workspace_path(join_relative(path, actual)) {
       selected[actual] = if selected.contains(actual) { Subtree } else { scope }
     }
@@ -266,33 +355,47 @@ async fn Scanner::scan_directory(
   scope : ScanScope,
 ) -> Unit {
   self.directories.push(path)
-  let names = scan_directory_names(self.absolute(path)) catch {
+  let entries = scan_directory_entries(self.absolute(path)) catch {
     @os_error.OsError(NotFound | NotDirectory, ..) if path != "" => None
     err => raise err
   }
-  guard names is Some(names) else {
+  guard entries is Some(entries) else {
     if path is "" {
       raise Failure("workspace root is no longer a directory: \{self.root}")
     }
-    self.replaced[path[:]] = ()
+    self.record(path)
     return
   }
   match scope {
     Subtree =>
-      for name in names {
+      for { name, .. } in entries {
         let child = join_relative(path, name)
         if !ignored_workspace_path(child) {
           self.visit(child, Subtree)
         }
       }
-    Selected(children) =>
-      for name, scope in self.select_children(path, names, children) {
+    Selected(children) => {
+      let selected = self.select_children(path, entries, children)
+      for name, scope in selected {
         let child = join_relative(path, name)
         if scope is Subtree {
-          self.replaced[child[:]] = ()
+          self.record(child)
         }
         self.visit(child, scope)
       }
+      if children.values().any(scope => scope is Subtree) {
+        // A dirty directory's listing also gives evidence about unreported siblings.
+        self.record(path, listing=entries)
+        for { name, is_dir, } in entries {
+          if !is_dir && !selected.contains(name) {
+            let child = join_relative(path, name)
+            if !ignored_workspace_path(child) && !self.previous.contains(child) {
+              self.visit(child, Subtree)
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -314,7 +417,11 @@ async fn scan_workspace(
     root,
     previous,
     found: {},
-    replaced: {},
+    observed: if scope is Selected(_) {
+      Some(ObservedDirectory::empty())
+    } else {
+      None
+    },
     directories: [],
     buffer: FixedArray::make(65536, b'\x00'),
     file_count: 0,
@@ -323,9 +430,9 @@ async fn scan_workspace(
     raise Failure("workspace root is no longer a directory: \{root}")
   }
   scanner.scan_directory("", scope)
-  if scope is Selected(_) {
+  if scanner.observed is Some(observed) {
     for path, file in previous {
-      if !covered_by(scanner.replaced, path[:]) {
+      if !observed.covered(path[:]) {
         scanner.found[path] = file
       }
     }
