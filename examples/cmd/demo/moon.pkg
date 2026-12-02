@@ -1,0 +1,12 @@
+import {
+  "Nanaloveyuki/moonbit-workspace-index" @index,
+  "Nanaloveyuki/moonbit-workspace-index/examples/markdown",
+  "Nanaloveyuki/moonbit-workspace-index/examples/packages",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/env",
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")

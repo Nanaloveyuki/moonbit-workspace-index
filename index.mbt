@@ -1,0 +1,325 @@
+///|
+#derive(Debug)
+pub(all) suberror IndexError {
+  InvalidOptions
+  StateInWorkspace(String)
+  InvalidState(String)
+  StateMissing(String)
+  WrongWorkspace(expected~ : String, actual~ : String)
+  WriterBusy(String)
+  EntropyUnavailable
+  Closed
+  UpdateInProgress
+}
+
+///|
+#derive(Debug)
+pub struct Update {
+  cursor : Cursor
+  scanned_directories : Array[String]
+  scanned_files : Int32
+}
+
+///|
+struct Index {
+  root : String
+  state_dir : String
+  lock : @fs.File
+  retain_batches : Int32
+  reconcile_interval_ms : Int32
+  mut state : IndexState
+  mut watcher : @fs.Watcher?
+  mut idle_timer : @async.Timer?
+  mut needs_full_scan : Bool
+  mut next_reconcile : Int64
+  mut busy : Bool
+  mut closed : Bool
+}
+
+///|
+fn check_state_location(root : String, state_dir : String) -> Unit raise {
+  let relative = @path.Path(state_dir).relative(base=Path(root))
+  let text = relative.to_string()
+  guard relative.is_absolute() ||
+    text == ".." ||
+    text.has_prefix("..\{@path.sep}") else {
+    raise IndexError::StateInWorkspace(state_dir)
+  }
+}
+
+///|
+/// Open the writer, install a watcher, and reconcile any changes since the last commit.
+/// `rebuild=true` starts a new cursor generation after a successful reconciliation.
+pub async fn Index::open(
+  root : String,
+  state_dir~ : String,
+  retain_batches~ : Int32 = 128,
+  reconcile_interval_ms~ : Int32 = 30000,
+  rebuild~ : Bool = false,
+) -> Index {
+  guard retain_batches >= 0 && reconcile_interval_ms > 0 else {
+    raise IndexError::InvalidOptions
+  }
+  let root = @fs.realpath(root)
+  let state_dir = @path.Path(state_dir).resolve().to_string()
+  check_state_location(root, state_dir)
+  @fs.mkdir(state_dir, recursive=true, allow_existing=true)
+  let state_dir = @fs.realpath(state_dir)
+  check_state_location(root, state_dir)
+  let lock = @fs.open(
+    storage_path(state_dir, "writer.lock"),
+    mode=ReadWrite,
+    create_mode=OpenOrCreate,
+  )
+  errdefer lock.close()
+  guard lock.try_lock(Exclusive) else {
+    raise IndexError::WriterBusy(state_dir)
+  }
+  @fs.remove(storage_path(state_dir, "index.pending"), allow_missing=true)
+  let stored = if rebuild { None } else { read_committed(state_dir) }
+  let state = match stored {
+    Some(stored) => {
+      guard stored.root == root else {
+        raise IndexError::WrongWorkspace(expected=stored.root, actual=root)
+      }
+      stored.state
+    }
+    None => {
+      guard @env.rand(16) is Some(random) else {
+        raise IndexError::EntropyUnavailable
+      }
+      IndexState::empty(@hex.encode(random))
+    }
+  }
+  let self : Index = {
+    root,
+    state_dir,
+    lock,
+    retain_batches,
+    reconcile_interval_ms,
+    state,
+    watcher: None,
+    idle_timer: None,
+    needs_full_scan: true,
+    next_reconcile: 0L,
+    busy: false,
+    closed: false,
+  }
+  errdefer self.drop_watcher()
+  self.reconcile_locked(force_commit=stored is None) |> ignore
+  self
+}
+
+///|
+pub fn Index::snapshot(self : Index) -> Snapshot {
+  self.state.snapshot()
+}
+
+///|
+pub fn Index::changes_since(self : Index, cursor : Cursor) -> Replay {
+  self.state.changes_since(cursor)
+}
+
+///|
+fn Index::drop_watcher(self : Index) -> Unit {
+  if self.watcher is Some(watcher) {
+    self.watcher = None
+    watcher.close()
+  }
+}
+
+///|
+pub fn Index::close(self : Index) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.drop_watcher()
+  if self.idle_timer is Some(timer) {
+    timer.cancel(err=IndexError::Closed)
+  }
+  if !self.busy {
+    self.lock.close()
+  }
+}
+
+///|
+fn Index::begin_update(self : Index) -> Unit raise IndexError {
+  guard !self.closed else { raise Closed }
+  guard !self.busy else { raise UpdateInProgress }
+  self.busy = true
+}
+
+///|
+fn Index::end_update(self : Index) -> Unit {
+  self.busy = false
+  if self.closed {
+    self.lock.close()
+  }
+}
+
+///|
+async fn Index::reset_watcher(self : Index) -> Unit {
+  self.drop_watcher()
+  let watcher = @fs.Watcher(self.root, ignored_paths=ignored_workspace_path) catch {
+    error => {
+      if @async.is_being_cancelled() {
+        raise error
+      }
+      return
+    }
+  }
+  guard !self.closed else {
+    watcher.close()
+    raise IndexError::Closed
+  }
+  self.watcher = Some(watcher)
+}
+
+///|
+async fn Index::wait_events(
+  self : Index,
+  watcher : @fs.Watcher,
+  timeout : Int32,
+) -> Array[@fs.FsEvent]? {
+  @async.with_timeout_opt(timeout, () => watcher.wait()) catch {
+    error => {
+      if @async.is_being_cancelled() {
+        raise error
+      }
+      if self.closed {
+        raise IndexError::Closed
+      }
+      self.drop_watcher()
+      self.needs_full_scan = true
+      None
+    }
+  }
+}
+
+///|
+fn record_rename_hints(
+  events : Array[@fs.FsEvent],
+  hints : Array[(String, String)],
+) -> Unit {
+  for event in events {
+    if event is Rename(old~, new~) {
+      hints.push((old, new))
+    }
+  }
+}
+
+///|
+async fn Index::commit_scan(
+  self : Index,
+  scan : Scan,
+  rename_hints : Array[(String, String)],
+  force_commit~ : Bool = false,
+) -> Update {
+  guard !self.closed else { raise IndexError::Closed }
+  let next = self.state.advance(scan.files, rename_hints, self.retain_batches)
+  if force_commit ||
+    next.sequence != self.state.sequence ||
+    next.history.length() != self.state.history.length() {
+    @async.protect_from_cancel(() => {
+      write_committed(self.state_dir, self.root, next)
+      self.state = next
+    })
+  }
+  self.needs_full_scan = false
+  {
+    cursor: { generation: next.generation, sequence: next.sequence, },
+    scanned_directories: scan.scanned_directories,
+    scanned_files: scan.scanned_files,
+  }
+}
+
+///|
+async fn Index::reconcile_locked(
+  self : Index,
+  force_commit~ : Bool = false,
+) -> Update {
+  self.needs_full_scan = true
+  self.reset_watcher()
+  let first = scan_workspace(self.root, self.state.files, None)
+  let update = self.recheck_and_commit(first, force_commit~)
+  self.next_reconcile = @async.now() + self.reconcile_interval_ms.to_int64()
+  update
+}
+
+///|
+async fn Index::recheck_and_commit(
+  self : Index,
+  first : Scan,
+  force_commit~ : Bool = false,
+) -> Update {
+  let mut files = first.files
+  let mut scanned_files = first.scanned_files
+  let directories : Map[String, Unit] = Map([])
+  for directory in first.scanned_directories {
+    directories[directory] = ()
+  }
+  let rename_hints = []
+  // Bound the startup drain so ongoing writes cannot prevent the first commit.
+  for _ in 0..<4 {
+    guard self.watcher is Some(watcher) else { break }
+    let events = self.wait_events(watcher, 150)
+    if events is None && self.watcher is Some(_) {
+      break
+    }
+    if events is Some(batch) {
+      record_rename_hints(batch, rename_hints)
+    }
+    let scan = scan_workspace(self.root, files, events)
+    files = scan.files
+    scanned_files += scan.scanned_files
+    for directory in scan.scanned_directories {
+      directories[directory] = ()
+    }
+  }
+  let scanned_directories = directories.keys().to_array()
+  scanned_directories.sort()
+  self.commit_scan(
+    { files, scanned_directories, scanned_files, },
+    rename_hints,
+    force_commit~,
+  )
+}
+
+///|
+/// Reconcile the entire workspace and publish its net changes.
+pub async fn Index::reconcile(self : Index) -> Update {
+  self.begin_update()
+  defer self.end_update()
+  self.reconcile_locked()
+}
+
+///|
+/// Wait for a watcher batch or the periodic reconciliation deadline, then commit.
+pub async fn Index::poll(self : Index) -> Update {
+  self.begin_update()
+  defer self.end_update()
+  let remaining = self.next_reconcile - @async.now()
+  if self.needs_full_scan || remaining <= 0L {
+    return self.reconcile_locked()
+  }
+  let timeout = Int64::min(remaining, self.reconcile_interval_ms.to_int64()).to_int()
+  guard self.watcher is Some(watcher) else {
+    let timer = @async.Timer(timeout)
+    self.idle_timer = Some(timer)
+    defer {
+      self.idle_timer = None
+    }
+    timer.wait()
+    return self.reconcile_locked()
+  }
+  guard self.wait_events(watcher, timeout) is Some(events) else {
+    return self.reconcile_locked()
+  }
+  // Once a watcher batch has been consumed, any failed scan or write needs a full retry.
+  self.needs_full_scan = true
+  let scan = scan_workspace(self.root, self.state.files, Some(events))
+  let rename_hints = []
+  record_rename_hints(events, rename_hints)
+  self.commit_scan(scan, rename_hints)
+}

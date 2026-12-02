@@ -1,0 +1,8 @@
+import {
+  "Nanaloveyuki/moonbit-workspace-index" @index,
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/set",
+}
+
+supported_targets = "-all+native"

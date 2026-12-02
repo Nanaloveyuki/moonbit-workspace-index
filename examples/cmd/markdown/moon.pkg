@@ -1,0 +1,9 @@
+import {
+  "Nanaloveyuki/moonbit-workspace-index" @index,
+  "Nanaloveyuki/moonbit-workspace-index/examples/markdown" @pages,
+  "moonbitlang/core/env",
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")

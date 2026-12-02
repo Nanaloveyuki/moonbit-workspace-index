@@ -1,0 +1,8 @@
+import {
+  "Nanaloveyuki/moonbit-workspace-index" @index,
+  "Nanaloveyuki/moonbit-workspace-index/examples/internal/support",
+  "moonbitlang/core/json",
+  "moonbitlang/core/set",
+}
+
+supported_targets = "-all+native"

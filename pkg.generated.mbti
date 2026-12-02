@@ -1,0 +1,92 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Nanaloveyuki/moonbit-workspace-index"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub async fn open_reader(String) -> Reader
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror IndexError {
+  InvalidOptions
+  StateInWorkspace(String)
+  InvalidState(String)
+  StateMissing(String)
+  WrongWorkspace(expected~ : String, actual~ : String)
+  WriterBusy(String)
+  EntropyUnavailable
+  Closed
+  UpdateInProgress
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub struct Batch {
+  changes : Array[Change]
+  cursor : Cursor
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum Change {
+  Added(FileRecord)
+  Removed(String)
+  Modified(FileRecord)
+  Renamed(old~ : String, new~ : FileRecord)
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub struct Cursor {
+  // private fields
+}
+pub fn Cursor::decode(String) -> Self raise
+pub fn Cursor::encode(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub struct FileRecord {
+  path : String
+  size : Int64
+  modified_sec : Int64
+  modified_ns : Int32
+  changed_sec : Int64
+  changed_ns : Int32
+  fingerprint : String
+}
+
+type Index
+pub fn Index::changes_since(Self, Cursor) -> Replay
+pub fn Index::close(Self) -> Unit
+pub async fn Index::open(String, state_dir~ : String, retain_batches? : Int32, reconcile_interval_ms? : Int32, rebuild? : Bool) -> Self
+pub async fn Index::poll(Self) -> Update
+pub async fn Index::reconcile(Self) -> Update
+pub fn Index::snapshot(Self) -> Snapshot
+
+type Reader
+pub fn Reader::changes_since(Self, Cursor) -> Replay
+pub fn Reader::snapshot(Self) -> Snapshot
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Replay {
+  Changes(Array[Batch])
+  ResnapshotRequired
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Snapshot {
+  files : Array[FileRecord]
+  cursor : Cursor
+}
+
+#derive(@debug.Debug)
+pub struct Update {
+  cursor : Cursor
+  scanned_directories : Array[String]
+  scanned_files : Int32
+}
+
+// Type aliases
+
+// Traits

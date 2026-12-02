@@ -1,0 +1,27 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Nanaloveyuki/moonbit-workspace-index/examples/internal/support"
+
+import {
+  "Nanaloveyuki/moonbit-workspace-index",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/set",
+}
+
+// Values
+pub fn changed_paths(Array[@moonbit-workspace-index.Batch]) -> @set.Set[String]
+
+pub async fn lock_client(String) -> @fs.File
+
+pub fn parent(String) -> String
+
+pub async fn read_optional(String) -> String?
+
+pub async fn write_atomic(String, String) -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
