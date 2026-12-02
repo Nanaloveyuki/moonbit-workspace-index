@@ -37,6 +37,9 @@ struct Index {
 }
 
 ///|
+let watcher_max_debounce_ms : Int32 = 100
+
+///|
 fn check_state_location(root : String, state_dir : String) -> Unit raise {
   let relative = @path.Path(state_dir).relative(base=Path(root))
   let text = relative.to_string()
@@ -190,7 +193,11 @@ fn Index::end_update(self : Index) -> Unit {
 ///|
 async fn Index::reset_watcher(self : Index) -> Unit {
   self.drop_watcher()
-  let watcher = @fs.Watcher(self.root, ignored_paths=ignored_workspace_path) catch {
+  let watcher = @fs.Watcher(
+    self.root,
+    max_debounce_delay=watcher_max_debounce_ms,
+    ignored_paths=ignored_workspace_path,
+  ) catch {
     error => {
       if @async.is_being_cancelled() {
         raise error
@@ -311,7 +318,7 @@ async fn Index::recheck_and_commit(
   // Bound the startup drain so ongoing writes cannot prevent the first commit.
   for _ in 0..<4 {
     guard self.watcher is Some(_) else { break }
-    let events = self.wait_events(150)
+    let events = self.wait_events(watcher_max_debounce_ms + 50)
     if events is None && self.watcher is Some(_) {
       break
     }
