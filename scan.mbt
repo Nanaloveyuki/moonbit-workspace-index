@@ -16,7 +16,7 @@ priv struct Scanner {
   root : String
   previous : Map[String, FileRecord]
   found : Map[String, FileRecord]
-  replaced : Map[String, Unit]
+  replaced : Map[StringView, Unit]
   directories : Array[String]
   buffer : FixedArray[Byte]
   mut file_count : Int32
@@ -98,8 +98,8 @@ fn event_scope(events : Array[@fs.FsEvent]) -> ScanScope {
 }
 
 ///|
-fn covered_by(replaced : Map[String, Unit], path : StringView) -> Bool {
-  if replaced.contains(path.to_owned()) {
+fn covered_by(replaced : Map[StringView, Unit], path : StringView) -> Bool {
+  if replaced.contains(path) {
     return true
   }
   match path.rev_split_once("/") {
@@ -177,19 +177,19 @@ async fn Scanner::visit(
 ) -> Unit {
   let kind = @fs.kind(self.absolute(path), follow_symlink=false) catch {
     @os_error.OsError(NotFound | NotDirectory, ..) => {
-      self.replaced[path] = ()
+      self.replaced[path[:]] = ()
       return
     }
     err => raise err
   }
   match kind {
     Directory if self.previous.contains(path) => {
-      self.replaced[path] = ()
+      self.replaced[path[:]] = ()
       self.scan_directory(path, Subtree)
     }
     Directory => self.scan_directory(path, scope)
     Regular => {
-      self.replaced[path] = ()
+      self.replaced[path[:]] = ()
       self.file_count += 1
       let record = self.read_file(path) catch {
         @os_error.OsError(NotFound | NotDirectory, ..) => None
@@ -199,7 +199,7 @@ async fn Scanner::visit(
         self.found[path] = record
       }
     }
-    _ => self.replaced[path] = ()
+    _ => self.replaced[path[:]] = ()
   }
 }
 
@@ -247,7 +247,7 @@ async fn Scanner::select_children(
   }
   for name, scope in missing {
     let child = join_relative(path, name)
-    self.replaced[child] = ()
+    self.replaced[child[:]] = ()
     // An old spelling or short name can still resolve on Windows.
     if @async.platform is Windows &&
       self.resolve_event_alias(child) is Some(actual) &&
@@ -274,7 +274,7 @@ async fn Scanner::scan_directory(
     if path is "" {
       raise Failure("workspace root is no longer a directory: \{self.root}")
     }
-    self.replaced[path] = ()
+    self.replaced[path[:]] = ()
     return
   }
   match scope {
@@ -289,7 +289,7 @@ async fn Scanner::scan_directory(
       for name, scope in self.select_children(path, names, children) {
         let child = join_relative(path, name)
         if scope is Subtree {
-          self.replaced[child] = ()
+          self.replaced[child[:]] = ()
         }
         self.visit(child, scope)
       }
