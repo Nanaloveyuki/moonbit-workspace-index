@@ -51,6 +51,55 @@ fn IndexState::has_valid_paths(self : IndexState) -> Bool {
 }
 
 ///|
+priv enum RecordedFile {
+  Missing
+  Present
+  Known(FileRecord)
+}
+
+///|
+fn RecordedFile::matches(self : RecordedFile, file : FileRecord) -> Bool {
+  match self {
+    Missing => false
+    Present => true
+    Known(current) => current == file
+  }
+}
+
+///|
+fn IndexState::has_consistent_history(self : IndexState) -> Bool {
+  let earlier : Map[String, RecordedFile] = Map([])
+  fn at(path : String) -> RecordedFile {
+    match earlier.get(path) {
+      Some(version) => version
+      None => self.files.get(path).map(file => Known(file)).unwrap_or(Missing)
+    }
+  }
+  // Walk backwards. A modification or removal can hide an older file's metadata.
+  for batch in self.history.rev_iter() {
+    for change in batch.changes.rev_iter() {
+      match change {
+        Added(file) if at(file.path).matches(file) =>
+          earlier[file.path] = Missing
+        Modified(file) if at(file.path).matches(file) =>
+          earlier[file.path] = Present
+        Removed(path) if at(path) is Missing => earlier[path] = Present
+        Renamed(old~, new~) if at(old) is Missing && at(new.path).matches(new) => {
+          earlier[new.path] = Missing
+          earlier[old] = Present
+        }
+        _ => return false
+      }
+    }
+  }
+  if self.sequence == self.history.length().to_int64() {
+    return earlier.values().all(version => version is Missing) &&
+      self.files.keys().all(path => earlier.contains(path))
+  }
+  true
+}
+
+///|
 async fn read_committed(dir : String) -> StoredIndex? {
   let path = storage_path(dir, "index.json")
   let text = @fs.read_text(path) catch {
@@ -65,7 +114,8 @@ async fn read_committed(dir : String) -> StoredIndex? {
   guard stored.schema == 1 &&
     stored.root != "" &&
     stored.state.valid() &&
-    stored.state.has_valid_paths() else {
+    stored.state.has_valid_paths() &&
+    stored.state.has_consistent_history() else {
     raise IndexError::InvalidState(path)
   }
   Some(stored)
