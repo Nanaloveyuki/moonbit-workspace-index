@@ -1,0 +1,51 @@
+name: Native validation
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install MoonBit on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://cli.moonbitlang.com/install/unix.sh -o "$RUNNER_TEMP/install-moonbit.sh"
+          bash "$RUNNER_TEMP/install-moonbit.sh"
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Install MoonBit on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'install-moonbit.ps1'
+          Invoke-WebRequest -Uri https://cli.moonbitlang.com/install/powershell.ps1 -OutFile $installer
+          & $installer
+          (Join-Path $HOME '.moon/bin') >> $env:GITHUB_PATH
+      - name: Type check and test
+        run: |
+          moon version
+          moon check --target native
+          moon test --target native
+      - name: Run filesystem and consumer acceptance
+        run: |
+          moon run acceptance --target native
+          moon run examples/cmd/demo --target native
+      - name: Check formatting and generated interfaces
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          moon fmt --check
+          moon info --target native
+          git diff --exit-code -- '*pkg.generated.mbti'
