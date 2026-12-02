@@ -128,6 +128,20 @@ test "snapshots and replay results cannot mutate committed state" {
 }
 
 ///|
+test "a rename chain can leave a new file at its intermediate path" {
+  let original = model_file("a.md", "same")
+  let replacement = model_file("b.md", "same")
+  let moved = model_file("c.md", "same")
+  assert_eq(
+    diff_files({ "a.md": original }, { "b.md": replacement, "c.md": moved }, [
+      ("a.md", "b.md"),
+      ("b.md", "c.md"),
+    ]),
+    [Removed("a.md"), Added(replacement), Added(moved)],
+  )
+}
+
+///|
 test "durable state and caller cursor round trip without integer truncation" {
   let initial = {
     ..IndexState::empty("generation"),

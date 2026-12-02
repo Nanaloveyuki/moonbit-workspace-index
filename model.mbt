@@ -193,9 +193,11 @@ fn diff_files(
     if after.contains(path) {
       continue
     }
-    // The queued rename can predate another replacement at its destination.
+    // A path reused across hints may refer to a different file.
     if destinations.get(path) is Some(Some(target)) &&
       origins.get(target) is Some(Some(_)) &&
+      !origins.contains(path) &&
+      !destinations.contains(target) &&
       !before.contains(target) &&
       after.get(target) is Some(new) &&
       old.size == new.size &&
