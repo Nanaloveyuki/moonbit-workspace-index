@@ -18,7 +18,10 @@ impl @qc.Arbitrary for ModelStep with fn arbitrary(size, rng) {
   let slots = @qc.int_range(0, index_test_paths.length(), inclusive=false)
   let values = @qc.int_range(0, 3, inclusive=true)
   @qc.frequency([
-    (6U, slots.zip_with(values, (slot, value) => Write(slot~, value~))),
+    (
+      6U,
+      slots.zip_with(values, (slot, value) => ModelStep::Write(slot~, value~)),
+    ),
     (3U, slots.map(slot => Delete(slot))),
     (3U, @qc.int_range(0, 5, inclusive=true).map(count => Retain(count))),
     (1U, @qc.pure(Rebuild)),
